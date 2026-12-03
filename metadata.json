@@ -1,0 +1,6 @@
+{
+  "name": "UNIVERSITY INTELLIGENCE AI",
+  "description": "Autonomous University Intelligence System — Ask. Investigate. Understand. Decide.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
