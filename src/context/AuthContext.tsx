@@ -60,7 +60,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         if (res.ok && active) {
           const data = await res.json();
-          setUser(data.user);
+          if (data?.user) {
+            setUser(data.user);
+          }
         }
       } catch {
         // No active session cookie

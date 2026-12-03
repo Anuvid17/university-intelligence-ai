@@ -273,7 +273,38 @@ export interface AuthenticatedRequest extends Request {
   user?: AuthUser;
 }
 
-export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export function getOrRestoreUserFromPayload(payload: TokenPayload): AuthUser | null {
+  const existing = getUserById(payload.sub);
+  if (existing) return existing;
+  if (!process.env.VERCEL) return null;
+
+  const db = getStateDb();
+  const normalizedEmail = payload.email.trim().toLowerCase();
+  const createdAt = new Date().toISOString();
+  const placeholderHash = `vercel_ephemeral:${crypto.randomBytes(16).toString('hex')}`;
+
+  db.prepare('DELETE FROM users WHERE email = ? AND id != ?').run(normalizedEmail, payload.sub);
+  db.prepare(
+    `INSERT OR IGNORE INTO users (id, full_name, email, password_hash, role, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(payload.sub, payload.fullName, normalizedEmail, placeholderHash, payload.role, createdAt);
+
+  return (
+    getUserById(payload.sub) ?? {
+      id: payload.sub,
+      fullName: payload.fullName,
+      email: normalizedEmail,
+      role: payload.role,
+      createdAt,
+    }
+  );
+}
+
+export function resolveRequestAuth(req: Request): {
+  user?: AuthUser;
+  error?: string;
+  statusCode?: number;
+} {
   const authHeader = req.headers.authorization;
   let token: string | null = null;
   let usedCookie = false;
@@ -289,8 +320,7 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
   }
 
   if (!token) {
-    res.status(401).json({ error: 'Authentication required. Please sign in.' });
-    return;
+    return { statusCode: 401, error: 'Authentication required. Please sign in.' };
   }
 
   // CSRF check for cookie-authenticated mutations
@@ -307,23 +337,30 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
       }
     }
     if (!originMatches && !hasCustomHeader) {
-      res.status(403).json({ error: 'Cross-site request validation failed.' });
-      return;
+      return { statusCode: 403, error: 'Cross-site request validation failed.' };
     }
   }
 
   const payload = verifyAuthToken(token);
   if (!payload) {
-    res.status(401).json({ error: 'Invalid or expired session token.' });
-    return;
+    return { statusCode: 401, error: 'Invalid or expired session token.' };
   }
 
-  const user = getUserById(payload.sub);
+  const user = getOrRestoreUserFromPayload(payload);
   if (!user) {
-    res.status(401).json({ error: 'Account no longer exists.' });
+    return { statusCode: 401, error: 'Account no longer exists.' };
+  }
+
+  return { user };
+}
+
+export function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  const result = resolveRequestAuth(req);
+  if (!result.user) {
+    res.status(result.statusCode || 401).json({ error: result.error || 'Authentication required.' });
     return;
   }
 
-  req.user = user;
+  req.user = result.user;
   next();
 }

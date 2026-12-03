@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express, { type Express } from 'express';
+import express, { type Express, type Response } from 'express';
 import crypto from 'node:crypto';
 import {
   authenticateUser,
@@ -7,6 +7,7 @@ import {
   listQueryHistory,
   registerUser,
   requireAuth,
+  resolveRequestAuth,
   type AuthenticatedRequest,
 } from './auth.ts';
 import {
@@ -31,6 +32,21 @@ import {
   runAutonomousAgent,
   subscribeToAgentTask,
 } from './agent.ts';
+
+const SESSION_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  partitioned: true,
+  path: '/',
+};
+
+function setSessionCookie(res: Response, token: string, rememberMe = false): void {
+  res.cookie('uiai_session', token, {
+    ...SESSION_COOKIE_OPTIONS,
+    maxAge: rememberMe ? 7 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000,
+  });
+}
 
 function isStrongPassword(password: string): string | null {
   if (password.length < 8) return 'Password must be at least 8 characters long.';
@@ -79,6 +95,7 @@ export function createExpressApp(): Express {
 
       const user = registerUser(fullName, email, password);
       const token = createAuthToken(user, false);
+      setSessionCookie(res, token, false);
       res.status(201).json({
         message: 'Account created successfully.',
         user,
@@ -104,33 +121,23 @@ export function createExpressApp(): Express {
     }
 
     const token = createAuthToken(user, Boolean(rememberMe));
-    if (rememberMe) {
-      res.cookie('uiai_session', token, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'none',
-        partitioned: true,
-        maxAge: 7 * 24 * 60 * 60 * 1000,
-        path: '/',
-      });
-    }
+    setSessionCookie(res, token, Boolean(rememberMe));
 
     res.json({ user, token });
   });
 
   app.post('/api/auth/logout', (_req, res) => {
-    res.clearCookie('uiai_session', {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'none',
-      partitioned: true,
-      path: '/',
-    });
+    res.clearCookie('uiai_session', SESSION_COOKIE_OPTIONS);
     res.json({ ok: true });
   });
 
-  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
-    res.json({ user: req.user });
+  app.get('/api/auth/me', (req, res) => {
+    const result = resolveRequestAuth(req);
+    if (!result.user) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+    res.json({ authenticated: true, user: result.user });
   });
 
   app.get('/api/database/status', requireAuth, (_req, res) => {
